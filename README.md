@@ -143,8 +143,11 @@ HR-Workforce-Analytics/
 │   └── tableau/                             # Tableau-ready master and aggregated CSV files
 │
 ├── screenshots/                             # Dashboard preview images for README
-│   ├── dashboard-overview.png               # Dashboard top section: KPIs, departments, demographics
-│   └── dashboard-details.png                # Dashboard bottom section: experience, salary, satisfaction
+│   ├── dashboard-overview.png               # Tableau dashboard top section: KPIs, departments, demographics
+│   ├── dashboard-details.png                # Tableau dashboard bottom section: experience, salary, satisfaction
+│   ├── nocap-hr-dashboard-top.jpg           # NoCap HR overview: KPIs, Sankey flow, Sentiment Radar & Copilot
+│   ├── nocap-hr-dashboard-flow.jpg          # NoCap HR retention flow, Tenure area chart & quick shortcuts
+│   └── nocap-hr-copilot-chat.png            # NoCap HR Copilot live NL-to-SQL query, chart & faxx explanation
 │
 ├── powerbi/                                 # Power BI report deliverables
 │
@@ -290,6 +293,31 @@ The master dataset extract and aggregated reporting tables are prepared for Tabl
 ## 13. NoCap HR — AI Analytics Platform & NL-to-SQL Copilot
 
 In addition to Tableau Public, the project includes **NoCap HR** (`app.py`), an interactive Streamlit + Plotly analytics platform with a read-only AI Copilot.
+
+<div align="center">
+
+<h3>NoCap HR — People Analytics Hub Overview</h3>
+<p><em>KPI Cards · Alluvial Retention Sankey · 6-Dimension Sentiment Radar · Live Copilot Drawer</em></p>
+
+<img src="screenshots/nocap-hr-dashboard-top.jpg" alt="NoCap HR Streamlit Dashboard Overview with KPI cards, Alluvial Retention Sankey, Radial Sentiment Dynamics, and Copilot drawer" width="100%">
+
+<br><br>
+
+<h3>NoCap HR — Tenure Cohort Flow & Deep-Dive Navigation</h3>
+<p><em>Tenure Cohort Area Chart · Quick Deep-Dive Shortcuts · Copilot Prompt Chips</em></p>
+
+<img src="screenshots/nocap-hr-dashboard-flow.jpg" alt="NoCap HR Tenure Cohort Flow chart, Deep-Dive Shortcuts, and Copilot prompt chips" width="100%">
+
+<br><br>
+
+<h3>NoCap HR Copilot — Natural Language to SQL & Auto-Charting</h3>
+<p><em>Plain-English Question → Read-Only SQL Execution → Grounded Faxx Summary & Plotly Chart</em></p>
+
+<img src="screenshots/nocap-hr-copilot-chat.png" alt="NoCap HR Copilot answering job satisfaction vs turnover with verified metrics and bar chart" width="460">
+
+</div>
+
+<br>
 
 ### Key Capabilities
 1. **Natural-Language-to-SQL Copilot (`src/nl2sql.py`):** Translates plain-English and follow-up questions into SQLite queries, executes them against `data/hr_analytics.db`, auto-generates Plotly charts, and explains findings strictly from the returned rows. Works offline out of the box via the built-in Semantic SQL planner, with optional OpenAI or Google Gemini integration in **Copilot Settings**.
