@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import tempfile
 from typing import Tuple
 import pandas as pd
 
@@ -51,22 +52,61 @@ class UnsafeSQLError(ValueError):
     """Raised when a generated SQL query violates read-only safety rules."""
 
 
+def _bootstrap_sqlite_from_csv(csv_path: str, target_db_path: str) -> str:
+    """Create and index SQLite employees table from the tracked cleaned CSV."""
+    os.makedirs(os.path.dirname(target_db_path), exist_ok=True)
+    df = pd.read_csv(csv_path)
+    conn = sqlite3.connect(target_db_path)
+    try:
+        df.to_sql("employees", conn, if_exists="replace", index=False)
+        cur = conn.cursor()
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_dept ON employees(department);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_attrition ON employees(attrition);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_salary ON employees(monthly_salary_band);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_tenure ON employees(tenure_last_org_band);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_satisfaction ON employees(job_satisfaction);")
+        conn.commit()
+    finally:
+        conn.close()
+    return os.path.abspath(target_db_path)
+
+
 def resolve_db_path(db_path: str | None = None) -> str:
-    """Resolve the path to hr_analytics.db regardless of working directory."""
+    """
+    Resolve the path to hr_analytics.db regardless of working directory.
+    If the DB file is absent (e.g. fresh Streamlit Cloud clone where *.db is gitignored),
+    auto-build it from data/processed/cleaned_employee_attrition.csv.
+    """
     if db_path and os.path.exists(db_path):
         return os.path.abspath(db_path)
 
+    repo_root = os.path.dirname(os.path.dirname(__file__))
     candidates = [
         DEFAULT_DB_PATH,
         os.path.join("HR-Workforce-Analytics", "data", "hr_analytics.db"),
-        os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "hr_analytics.db"),
+        os.path.join(repo_root, "data", "hr_analytics.db"),
+        os.path.join(tempfile.gettempdir(), "nocap_hr_analytics.db"),
     ]
     for candidate in candidates:
         if os.path.exists(candidate):
             return os.path.abspath(candidate)
 
+    csv_candidates = [
+        os.path.join("data", "processed", "cleaned_employee_attrition.csv"),
+        os.path.join("HR-Workforce-Analytics", "data", "processed", "cleaned_employee_attrition.csv"),
+        os.path.join(repo_root, "data", "processed", "cleaned_employee_attrition.csv"),
+    ]
+    csv_src = next((c for c in csv_candidates if os.path.exists(c)), None)
+    if csv_src:
+        preferred_target = db_path or os.path.join(repo_root, "data", "hr_analytics.db")
+        try:
+            return _bootstrap_sqlite_from_csv(csv_src, preferred_target)
+        except OSError:
+            fallback_target = os.path.join(tempfile.gettempdir(), "nocap_hr_analytics.db")
+            return _bootstrap_sqlite_from_csv(csv_src, fallback_target)
+
     raise FileNotFoundError(
-        "SQLite database 'hr_analytics.db' not found. Run 'python scripts/load_database.py' first."
+        "SQLite database 'hr_analytics.db' and source CSV were not found. Run 'python scripts/load_database.py' first."
     )
 
 

@@ -8,6 +8,7 @@ Unit and integration tests for the AI HR Analytics platform:
 """
 
 import os
+import tempfile
 import unittest
 
 import pandas as pd
@@ -20,7 +21,7 @@ from src.analytics import (
     get_sentiment_radar_data,
     get_tenure_distribution,
 )
-from src.database import UnsafeSQLError, execute_read_only_query, validate_read_only_sql
+from src.database import UnsafeSQLError, _bootstrap_sqlite_from_csv, execute_read_only_query, validate_read_only_sql
 from src.insights import generate_hr_insights
 from src.nl2sql import SUGGESTED_QUESTIONS, answer_hr_question
 
@@ -65,6 +66,17 @@ class TestReadOnlySQLSecurity(unittest.TestCase):
         q = "SELECT department, COUNT(*) AS n FROM employees WHERE job_title != 'Delete' GROUP BY department"
         df, _ = execute_read_only_query(q)
         self.assertFalse(df.empty)
+
+    def test_bootstrap_sqlite_from_csv_for_cloud_deploy(self):
+        csv_path = os.path.join("data", "processed", "cleaned_employee_attrition.csv")
+        if not os.path.exists(csv_path):
+            self.skipTest("Cleaned CSV not found")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target_db = os.path.join(tmpdir, "cloud_hr.db")
+            built = _bootstrap_sqlite_from_csv(csv_path, target_db)
+            self.assertTrue(os.path.exists(built))
+            df, _ = execute_read_only_query("SELECT COUNT(*) AS n FROM employees", db_path=built)
+            self.assertEqual(int(df.iloc[0]["n"]), 1191)
 
 
 class TestNLToSQLEngine(unittest.TestCase):

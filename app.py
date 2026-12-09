@@ -325,6 +325,16 @@ st.markdown(
 )
 
 
+def _get_secret(key: str) -> str:
+    """Read API key from Streamlit Cloud secrets first, then environment variables."""
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    return os.environ.get(key, "")
+
+
 def format_bubble_html(text: str) -> str:
     """Safely escape text and convert Markdown **bold** and `code` into clean HTML."""
     safe = html.escape(text)
@@ -790,14 +800,14 @@ def main() -> None:
                 provider = "openai"
                 api_key = st.text_input(
                     "OpenAI API Key",
-                    value=os.environ.get("OPENAI_API_KEY", ""),
+                    value=_get_secret("OPENAI_API_KEY"),
                     type="password",
                 )
             elif provider_label.startswith("Google Gemini"):
                 provider = "gemini"
                 api_key = st.text_input(
                     "Gemini API Key",
-                    value=os.environ.get("GEMINI_API_KEY", ""),
+                    value=_get_secret("GEMINI_API_KEY"),
                     type="password",
                 )
             else:
