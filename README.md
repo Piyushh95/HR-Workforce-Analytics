@@ -372,10 +372,3 @@ Automated testing is configured via GitHub Actions in `.github/workflows/ci.yml`
 3. **Non-Leaver Tenure Ambiguity:** The source instrument measures tenure at the last organization; survey data may not establish whether non-leavers' responses represent completed prior employment or current tenure.
 4. **Provenance Boundaries:** Specific collection dates and institutional affiliations were not stated in the source documentation.
 5. **Descriptive Nature:** All analyses demonstrate observed statistical correlations; direct causality cannot be inferred without controlled experimental or longitudinal data.
-
----
-
-## 17. Future Enhancements
-
-* **Time-to-Event Survival Analysis:** Implement Kaplan-Meier survival curves and Cox proportional hazards modeling if longitudinal date timestamps become available.
-* **Exit Interview Natural Language Processing (NLP):** Incorporate qualitative open-text survey fields using sentiment analysis.
