@@ -6,8 +6,10 @@ for the AI-powered HR Workforce Analytics platform.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 from typing import List, Set, Tuple
@@ -15,6 +17,7 @@ import pandas as pd
 
 
 DEFAULT_DB_PATH = os.path.join("data", "hr_analytics.db")
+_CLOUD_TEMP_DIR: str | None = None
 
 # Explicit allowlist of base tables exposed to the NL-to-SQL engine
 ALLOWED_TABLES = {"EMPLOYEES"}
@@ -68,12 +71,39 @@ class UnsafeSQLError(ValueError):
     """Raised when a generated SQL query violates read-only safety rules."""
 
 
+def _cleanup_cloud_temp_dir() -> None:
+    """Best-effort cleanup of process-private fallback DB directory on exit."""
+    global _CLOUD_TEMP_DIR
+    if _CLOUD_TEMP_DIR and os.path.isdir(_CLOUD_TEMP_DIR):
+        shutil.rmtree(_CLOUD_TEMP_DIR, ignore_errors=True)
+        _CLOUD_TEMP_DIR = None
+
+
+atexit.register(_cleanup_cloud_temp_dir)
+
+
+def _get_private_cloud_db_path() -> str:
+    """Return a path inside a user-private (0700) process temp directory."""
+    global _CLOUD_TEMP_DIR
+    if not _CLOUD_TEMP_DIR or not os.path.isdir(_CLOUD_TEMP_DIR):
+        _CLOUD_TEMP_DIR = tempfile.mkdtemp(prefix="hr_analytics_")
+    return os.path.join(_CLOUD_TEMP_DIR, "hr_analytics.db")
+
+
 def _bootstrap_sqlite_from_csv(csv_path: str, target_db_path: str) -> str:
-    """Create and index SQLite employees table from the tracked cleaned CSV."""
-    os.makedirs(os.path.dirname(target_db_path), exist_ok=True)
+    """
+    Create and index SQLite employees table atomically from the tracked cleaned CSV.
+    Writes to a sibling temporary file first and atomically replaces target_db_path.
+    """
+    parent_dir = os.path.dirname(os.path.abspath(target_db_path))
+    os.makedirs(parent_dir, exist_ok=True)
     df = pd.read_csv(csv_path)
-    conn = sqlite3.connect(target_db_path)
+
+    fd, staging_path = tempfile.mkstemp(prefix=".hr_db_", suffix=".tmp", dir=parent_dir)
+    os.close(fd)
+    conn = None
     try:
+        conn = sqlite3.connect(staging_path)
         df.to_sql("employees", conn, if_exists="replace", index=False)
         cur = conn.cursor()
         cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_dept ON employees(department);")
@@ -82,8 +112,18 @@ def _bootstrap_sqlite_from_csv(csv_path: str, target_db_path: str) -> str:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_tenure ON employees(tenure_last_org_band);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_emp_satisfaction ON employees(job_satisfaction);")
         conn.commit()
-    finally:
         conn.close()
+        conn = None
+        os.replace(staging_path, target_db_path)
+    except Exception:
+        if conn is not None:
+            conn.close()
+        if os.path.exists(staging_path):
+            try:
+                os.remove(staging_path)
+            except OSError:
+                pass
+        raise
     return os.path.abspath(target_db_path)
 
 
@@ -91,7 +131,8 @@ def resolve_db_path(db_path: str | None = None) -> str:
     """
     Resolve the path to hr_analytics.db regardless of working directory.
     If the DB file is absent (e.g. fresh Streamlit Cloud clone where *.db is gitignored),
-    auto-build it from data/processed/cleaned_employee_attrition.csv.
+    auto-build it atomically from data/processed/cleaned_employee_attrition.csv,
+    falling back to a private 0700 temp directory if the repo directory is read-only.
     """
     if db_path and os.path.exists(db_path):
         return os.path.abspath(db_path)
@@ -101,8 +142,10 @@ def resolve_db_path(db_path: str | None = None) -> str:
         DEFAULT_DB_PATH,
         os.path.join("HR-Workforce-Analytics", "data", "hr_analytics.db"),
         os.path.join(repo_root, "data", "hr_analytics.db"),
-        os.path.join(tempfile.gettempdir(), "hr_analytics_cloud.db"),
     ]
+    if _CLOUD_TEMP_DIR:
+        candidates.append(os.path.join(_CLOUD_TEMP_DIR, "hr_analytics.db"))
+
     for candidate in candidates:
         if os.path.exists(candidate):
             return os.path.abspath(candidate)
@@ -117,9 +160,8 @@ def resolve_db_path(db_path: str | None = None) -> str:
         preferred_target = db_path or os.path.join(repo_root, "data", "hr_analytics.db")
         try:
             return _bootstrap_sqlite_from_csv(csv_src, preferred_target)
-        except OSError:
-            fallback_target = os.path.join(tempfile.gettempdir(), "hr_analytics_cloud.db")
-            return _bootstrap_sqlite_from_csv(csv_src, fallback_target)
+        except (OSError, sqlite3.Error):
+            return _bootstrap_sqlite_from_csv(csv_src, _get_private_cloud_db_path())
 
     raise FileNotFoundError(
         "SQLite database 'hr_analytics.db' and source CSV were not found. Run 'python scripts/load_database.py' first."

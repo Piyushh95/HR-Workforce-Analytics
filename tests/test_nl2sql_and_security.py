@@ -118,13 +118,42 @@ class TestReadOnlySQLSecurity(unittest.TestCase):
             orig_exists = os.path.exists
 
             def fake_exists(path):
-                if path.endswith("hr_analytics.db") or path.endswith("hr_analytics_cloud.db"):
+                if path.endswith("hr_analytics.db") and not path.startswith(tmpdir):
                     return False
                 return orig_exists(path)
 
             with patch("src.database.os.path.exists", side_effect=fake_exists):
                 resolved = resolve_db_path(temp_db)
             self.assertTrue(orig_exists(resolved))
+
+    def test_resolve_db_path_falls_back_to_private_temp_dir_on_readonly_repo(self):
+        import sqlite3
+        from src import database as db_mod
+
+        orig_exists = os.path.exists
+        orig_bootstrap = db_mod._bootstrap_sqlite_from_csv
+
+        def fake_exists(path):
+            if path.endswith("hr_analytics.db") and "hr_analytics_" not in path:
+                return False
+            return orig_exists(path)
+
+        def fail_repo_write(csv_path, target_db_path):
+            if "hr_analytics_" not in target_db_path:
+                raise sqlite3.OperationalError("attempt to write a readonly database")
+            return orig_bootstrap(csv_path, target_db_path)
+
+        try:
+            with patch("src.database.os.path.exists", side_effect=fake_exists), patch(
+                "src.database._bootstrap_sqlite_from_csv", side_effect=fail_repo_write
+            ):
+                resolved = resolve_db_path(None)
+            self.assertTrue(os.path.exists(resolved))
+            self.assertIn("hr_analytics_", os.path.dirname(resolved))
+            df, _ = execute_read_only_query("SELECT COUNT(*) AS n FROM employees", db_path=resolved)
+            self.assertEqual(int(df.iloc[0]["n"]), 1191)
+        finally:
+            db_mod._cleanup_cloud_temp_dir()
 
     def test_allows_safe_select_and_cte_and_applies_limit(self):
         safe_select = "SELECT department, COUNT(*) AS cnt FROM employees GROUP BY department"

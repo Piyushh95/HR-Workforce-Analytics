@@ -38,7 +38,7 @@ This project provides an end-to-end empirical workforce analytics solution. Movi
 * **Data Engineering & Hygiene:** Resolved a critical 17-record dataset discrepancy, eliminating selection bias and avoiding target leakage present in third-party ML files.
 * **Relational SQL Database:** Designed and indexed an SQLite database table (`employees`) and built 8 advanced SQL analytical scripts demonstrating CTEs, window functions (`RANK()`, `DENSE_RANK()`, `AVG() OVER()`, `NTILE()`), and conditional aggregations.
 * **Multi-Platform BI Architecture:** Prepared clean, documented data extracts and implementation blueprints for both Tableau Public and Power BI.
-* **NoCap HR AI Analytics Platform & NL-to-SQL Copilot:** Built an interactive Streamlit + Plotly workspace (`app.py`) featuring a read-only Natural-Language-to-SQL Copilot, automated HR Insights Generator, Alluvial Retention Sankey, 6-dimension Sentiment Radar, and Department Risk Classification (`N >= 20`).
+* **HR Workforce Intelligence AI Platform & NL-to-SQL Copilot:** Built a modular Streamlit + Plotly workspace (`app.py`, `src/ui/`, `src/nl2sql/`) featuring a read-only Natural-Language-to-SQL Copilot (offline deterministic Semantic SQL engine + optional OpenAI/Gemini LLM integration), automated HR Insights Generator, Alluvial Retention Sankey, 6-dimension Sentiment Radar, and Department Risk Classification (`N >= 20`).
 * **Evidence-Based Business Storytelling:** Synthesized 5 verified findings highlighting retention drivers across tenure, compensation, and leadership recognition.
 
 ---
@@ -108,10 +108,21 @@ HR-Workforce-Analytics/
 │   └── nocap_hr_logo.jpg                    # NoCap HR brand logo
 │
 ├── src/
-│   ├── database.py                          # Read-only SQLite connection (?mode=ro) & SQL safety validator
-│   ├── analytics.py                         # KPIs, Department Risk Classification (N >= 20), Sankey & Radar queries
-│   ├── insights.py                          # Automated HR Insights Generator grounded in SQLite
-│   └── nl2sql.py                            # Hybrid NL-to-SQL Copilot (Semantic SQL + optional OpenAI/Gemini)
+│   ├── database.py                          # Read-only SQLite (?mode=ro), atomic temp-dir Cloud bootstrap & SQL allowlist
+│   ├── analytics.py                         # Shared query_df() helper, KPIs, Department Risk Classification (N >= 20), Sankey & Radar
+│   ├── insights.py                          # Modular per-category HR Insights Generator grounded in SQLite
+│   ├── nl2sql/                              # Modular NL-to-SQL package (preserving `from src.nl2sql import ...`)
+│   │   ├── __init__.py                      # Public API exports
+│   │   ├── planner.py                       # Deterministic Semantic SQL planner & multi-turn context inference
+│   │   ├── llm.py                           # Shared HTTP client & optional OpenAI/Gemini SQL generation
+│   │   ├── charts.py                        # Plotly visualization builder & shared risk-tier palette
+│   │   ├── response.py                      # Numerical consistency verifier & grounded explanation builder
+│   │   └── engine.py                        # ChatbotResponse & answer_hr_question orchestrator
+│   └── ui/                                  # Modular Streamlit presentation layer
+│       ├── __init__.py
+│       ├── styles.py                        # Editorial Warm-Sage & Alabaster CSS, secrets lookup & HTML escaping
+│       ├── dashboard.py                     # Header, KPI cards, Sankey, Radar, Tenure, Risk Matrix & Insights views
+│       └── copilot.py                       # Sidebar engine selector & sticky HR Analytics Copilot drawer
 │
 ├── data/
 │   ├── raw/                                 # Raw Excel workbooks and survey keys
@@ -156,7 +167,7 @@ HR-Workforce-Analytics/
 │   ├── test_regression.py                   # Regression tests for midpoints, sample flags, tenure metrics
 │   └── test_nl2sql_and_security.py          # Read-only SQL security, NL-to-SQL, risk tiers, and insights tests
 │
-├── app.py                                   # NoCap HR Streamlit AI Analytics Platform & Copilot
+├── app.py                                   # HR Workforce Intelligence Streamlit entrypoint
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -289,43 +300,48 @@ The master dataset extract and aggregated reporting tables are prepared for Tabl
 
 ---
 
-## 13. NoCap HR — AI Analytics Platform & NL-to-SQL Copilot
+## 13. HR Workforce Intelligence — AI Analytics Platform & NL-to-SQL Copilot
 
-In addition to Tableau Public, the project includes **NoCap HR** (`app.py`), an interactive Streamlit + Plotly analytics platform with a read-only AI Copilot.
+In addition to Tableau Public, the project includes **HR Workforce Intelligence** (`app.py`), a modular Streamlit + Plotly analytics platform with a read-only AI Copilot.
 
 <div align="center">
 
-<h3>NoCap HR — People Analytics Hub Overview</h3>
+<h3>People Analytics Hub — Overview</h3>
 <p><em>KPI Cards · Alluvial Retention Sankey · 6-Dimension Sentiment Radar · Live Copilot Drawer</em></p>
 
-<img src="screenshots/nocap-hr-dashboard-top.jpg" alt="NoCap HR Streamlit Dashboard Overview with KPI cards, Alluvial Retention Sankey, Radial Sentiment Dynamics, and Copilot drawer" width="100%">
+<img src="screenshots/nocap-hr-dashboard-top.jpg" alt="Streamlit Dashboard Overview with KPI cards, Alluvial Retention Sankey, Radial Sentiment Dynamics, and Copilot drawer" width="100%">
 
 <br><br>
 
-<h3>NoCap HR — Tenure Cohort Flow & Deep-Dive Navigation</h3>
+<h3>Tenure Cohort Flow & Deep-Dive Navigation</h3>
 <p><em>Tenure Cohort Area Chart · Quick Deep-Dive Shortcuts · Copilot Prompt Chips</em></p>
 
-<img src="screenshots/nocap-hr-dashboard-flow.jpg" alt="NoCap HR Tenure Cohort Flow chart, Deep-Dive Shortcuts, and Copilot prompt chips" width="100%">
+<img src="screenshots/nocap-hr-dashboard-flow.jpg" alt="Tenure Cohort Flow chart, Deep-Dive Shortcuts, and Copilot prompt chips" width="100%">
 
 <br><br>
 
-<h3>NoCap HR Copilot — Natural Language to SQL & Auto-Charting</h3>
-<p><em>Plain-English Question → Read-Only SQL Execution → Grounded Faxx Summary & Plotly Chart</em></p>
+<h3>HR Analytics Copilot — Natural Language to SQL & Auto-Charting</h3>
+<p><em>Plain-English Question → Read-Only SQL Execution → Data-Grounded Summary & Plotly Chart</em></p>
 
-<img src="screenshots/nocap-hr-copilot-chat.png" alt="NoCap HR Copilot answering job satisfaction vs turnover with verified metrics and bar chart" width="460">
+<img src="screenshots/nocap-hr-copilot-chat.png" alt="HR Analytics Copilot answering job satisfaction vs turnover with verified metrics and bar chart" width="460">
 
 </div>
 
 <br>
 
-### Key Capabilities
-1. **Natural-Language-to-SQL Copilot (`src/nl2sql.py`):** Translates plain-English and multi-turn follow-up questions into SQLite queries, executes them against `data/hr_analytics.db`, auto-generates Plotly charts, and explains findings strictly from the returned rows (with automated numerical consistency checks on LLM narratives). Works offline out of the box via the deterministic Semantic SQL planner, with optional OpenAI or Google Gemini LLM integration in **Copilot Settings**.
-2. **Defense-in-Depth Read-Only SQL Security (`src/database.py`):**
-   - `validate_read_only_sql()` enforces single-statement `SELECT`/`WITH` queries, validates an explicit table allowlist (`employees` plus declared CTEs), blocks DDL/DML/`PRAGMA`/table-valued functions/metadata tables, and caps unbounded queries (`LIMIT 500`).
+### Key Capabilities & Modular Architecture
+1. **Natural-Language-to-SQL Copilot (`src/nl2sql/`):**
+   - `planner.py`: Deterministic Semantic SQL engine supporting multi-turn follow-ups offline without requiring an API key.
+   - `llm.py`: Optional OpenAI (`gpt-4o-mini`) and Google Gemini (`gemini-2.5-flash`) SQL generation via a shared JSON HTTP client.
+   - `response.py`: Enforces `verify_explanation_numerical_consistency()` on LLM narratives so ungrounded numbers are rejected and replaced with verified SQL-grounded summaries.
+   - `charts.py` & `engine.py`: Auto-generates Plotly visualizations and orchestrates end-to-end query execution.
+2. **Defense-in-Depth Read-Only SQL & Cloud DB Security (`src/database.py`):**
+   - `validate_read_only_sql()` enforces single-statement `SELECT`/`WITH` queries, validates an explicit table allowlist (`employees` plus declared CTEs), blocks DDL/DML/`PRAGMA`/`RECURSIVE` CTEs/table-valued functions/metadata tables, and enforces an outermost `LIMIT 500` row cap.
    - `get_read_only_connection()` connects via SQLite URI `?mode=ro` with `PRAGMA query_only = ON`.
+   - `resolve_db_path()` auto-bootstraps `hr_analytics.db` atomically from `data/processed/cleaned_employee_attrition.csv` when absent (e.g., Streamlit Cloud), falling back to a process-private (`0700`) temporary directory if the repository path is read-only.
 3. **Department Risk Classification (`src/analytics.py`):** Enforces `HAVING COUNT(*) >= 20` to classify eligible departments into **High Risk**, **Medium Risk**, and **Low Risk**, while flagging smaller units (`small_sample = 1`) as **Insufficient Sample**.
-4. **Automated HR Insights Generator (`src/insights.py`):** Dynamically computes insights across Workforce Risk Summary, Department-Level Insights, Overtime & Recognition Trends, Job Satisfaction, and Tenure Patterns.
-5. **Interactive Visuals (`app.py`):** Includes 4 KPI cards, an **Alluvial Retention & Career Journey Sankey** (`Tenure Stage → Job Satisfaction → Outcome`), a **6-Dimension Workplace Sentiment Radar** (`Retained` vs. `Left`), and a **Tenure Cohort Flow** chart.
+4. **Automated HR Insights Generator (`src/insights.py`):** Dynamically computes HTML-escaped insight cards across Workforce Risk Summary, Department-Level Insights, Overtime & Recognition Trends, Job Satisfaction, and Tenure Patterns.
+5. **Modular Streamlit UI (`app.py`, `src/ui/`):** Separates styling (`styles.py`), analytical views (`dashboard.py`), and chat interface (`copilot.py`), featuring 4 KPI cards, an **Alluvial Retention & Career Journey Sankey**, a **6-Dimension Workplace Sentiment Radar**, and a **Tenure Cohort Flow** chart.
 
 ### Launch Locally
 ```bash
@@ -375,7 +391,7 @@ python scripts/run_quality_checks.py
 # Step 7: Export Tableau / Power BI extracts
 python scripts/export_dashboard_data.py
 
-# Step 8: Launch the NoCap HR AI Analytics Platform
+# Step 8: Launch the HR Workforce Intelligence AI Platform
 python -m streamlit run app.py
 ```
 
@@ -385,10 +401,11 @@ python -m streamlit run app.py
 
 Automated testing is configured via GitHub Actions in `.github/workflows/ci.yml`:
 * **Environment:** Python 3.12 runner
-* **Test Stages:**
-  1. `python -m unittest discover tests` — Executes data cleaning, entity resolution, regression, SQL security, NL-to-SQL, risk classification, and insights tests (36 tests).
-  2. `python scripts/load_database.py` — Builds indexed SQLite database.
-  3. `python scripts/run_quality_checks.py` — Executes and validates all 29 SQL queries across 8 analytical files.
+* **Verified Test & Quality Results:**
+  1. `python -m unittest discover tests` / `python -m pytest -v` — **40 tests (32 subtests) passing**, covering data cleaning, entity resolution, midpoint/small-sample regression tests, read-only SQL allowlist & outer `LIMIT` security, private temp-DB Cloud fallback, offline/mocked-LLM NL-to-SQL, numerical consistency verification, department risk tiers, and insights generation.
+  2. `python scripts/load_database.py` — Builds indexed SQLite database (`1,191` rows).
+  3. `python scripts/run_quality_checks.py` — Executes and validates all **29 SQL queries across 8 analytical files** (`8/8 PASSED`).
+  4. **Streamlit UI Verification (`AppTest`):** Verified all 5 workspace views, offline prompt chips, multi-turn follow-up queries, and mocked OpenAI/Gemini UI paths with zero exceptions. *(Live external OpenAI/Gemini API calls require user-supplied credentials via Streamlit Secrets or environment variables.)*
 
 ---
 
