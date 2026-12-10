@@ -4,12 +4,12 @@ Core SQLite-backed workforce analytics queries, including:
 - Executive workforce KPIs
 - Department Risk Classification (High Risk, Medium Risk, Low Risk, Insufficient Sample)
   with strict N >= 20 eligibility threshold (HAVING COUNT(*) >= 20)
-- Job satisfaction, tenure distribution, overtime, and compensation breakdowns
+- Job satisfaction, tenure distribution, overtime, compensation, radar, and Sankey breakdowns
 """
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pandas as pd
 
 from src.database import get_read_only_connection
@@ -23,6 +23,19 @@ RISK_ORDER = {
     "Low Risk": 3,
     "Insufficient Sample": 4,
 }
+
+
+def query_df(
+    query: str,
+    params: Optional[Sequence[Any]] = None,
+    db_path: Optional[str] = None,
+) -> pd.DataFrame:
+    """Execute a parameterized read-only SQL query and return a DataFrame."""
+    conn = get_read_only_connection(db_path)
+    try:
+        return pd.read_sql_query(query, conn, params=list(params) if params else None)
+    finally:
+        conn.close()
 
 
 def build_where_clause(filters: Optional[Dict[str, List[str]]] = None) -> Tuple[str, List[str]]:
@@ -47,17 +60,11 @@ def build_where_clause(filters: Optional[Dict[str, List[str]]] = None) -> Tuple[
 
 def get_filter_options(db_path: Optional[str] = None) -> Dict[str, List[str]]:
     """Fetch distinct dimension values for dashboard slicers."""
-    conn = get_read_only_connection(db_path)
-    try:
-        options: Dict[str, List[str]] = {}
-        for col in ["sector", "department", "gender", "monthly_salary_band"]:
-            df = pd.read_sql_query(
-                f"SELECT DISTINCT {col} AS val FROM employees ORDER BY val;", conn
-            )
-            options[col] = df["val"].dropna().tolist()
-        return options
-    finally:
-        conn.close()
+    options: Dict[str, List[str]] = {}
+    for col in ["sector", "department", "gender", "monthly_salary_band"]:
+        df = query_df(f"SELECT DISTINCT {col} AS val FROM employees ORDER BY val;", db_path=db_path)
+        options[col] = df["val"].dropna().tolist()
+    return options
 
 
 def get_executive_kpis(
@@ -77,21 +84,16 @@ def get_executive_kpis(
     FROM employees
     {where_sql};
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        df = pd.read_sql_query(query, conn, params=params)
-        row = df.iloc[0]
-        return {
-            "total_headcount": int(row["total_headcount"]),
-            "total_leavers": int(row["total_leavers"]),
-            "total_retained": int(row["total_retained"]),
-            "attrition_rate_pct": float(row["attrition_rate_pct"]),
-            "estimated_avg_tenure_years": float(row["estimated_avg_tenure_years"]),
-            "estimated_avg_salary_sar": float(row["estimated_avg_salary_sar"]),
-            "avg_satisfaction_score": float(row["avg_satisfaction_score"]),
-        }
-    finally:
-        conn.close()
+    row = query_df(query, params=params, db_path=db_path).iloc[0]
+    return {
+        "total_headcount": int(row["total_headcount"]),
+        "total_leavers": int(row["total_leavers"]),
+        "total_retained": int(row["total_retained"]),
+        "attrition_rate_pct": float(row["attrition_rate_pct"]),
+        "estimated_avg_tenure_years": float(row["estimated_avg_tenure_years"]),
+        "estimated_avg_salary_sar": float(row["estimated_avg_salary_sar"]),
+        "avg_satisfaction_score": float(row["avg_satisfaction_score"]),
+    }
 
 
 def get_department_risk_classification(
@@ -100,11 +102,8 @@ def get_department_risk_classification(
     db_path: Optional[str] = None,
 ) -> pd.DataFrame:
     """
-    Classify departments into:
-    - High Risk (attrition > company average + 5 pp, N >= 20)
-    - Medium Risk (within +/- 5 pp of company average, N >= 20)
-    - Low Risk (attrition < company average - 5 pp, N >= 20)
-    - Insufficient Sample (N < 20, flagged with small_sample = 1)
+    Classify departments into High Risk, Medium Risk, Low Risk (N >= 20),
+    or Insufficient Sample (N < 20, flagged with small_sample = 1).
     """
     where_sql, params = build_where_clause(filters)
     query = f"""
@@ -165,11 +164,7 @@ def get_department_risk_classification(
     LEFT JOIN eligible_depts e ON d.department = e.department
     ORDER BY small_sample ASC, d.attrition_rate_pct DESC, d.total_headcount DESC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=[*params, int(min_sample), int(min_sample)])
-    finally:
-        conn.close()
+    return query_df(query, params=[*params, int(min_sample), int(min_sample)], db_path=db_path)
 
 
 def get_job_satisfaction_breakdown(
@@ -190,11 +185,7 @@ def get_job_satisfaction_breakdown(
     GROUP BY job_satisfaction, job_satisfaction_score
     ORDER BY job_satisfaction_score ASC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=params)
-    finally:
-        conn.close()
+    return query_df(query, params=params, db_path=db_path)
 
 
 def get_tenure_distribution(
@@ -234,11 +225,7 @@ def get_tenure_distribution(
     GROUP BY f.tenure_last_org_band, f.estimated_tenure_years, t.total_leavers, t.total_respondents
     ORDER BY f.estimated_tenure_years ASC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=params)
-    finally:
-        conn.close()
+    return query_df(query, params=params, db_path=db_path)
 
 
 def get_overtime_and_compensation_breakdown(
@@ -258,11 +245,7 @@ def get_overtime_and_compensation_breakdown(
     GROUP BY payment_overtime
     ORDER BY attrition_rate_pct DESC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=params)
-    finally:
-        conn.close()
+    return query_df(query, params=params, db_path=db_path)
 
 
 def get_salary_band_breakdown(
@@ -282,11 +265,7 @@ def get_salary_band_breakdown(
     GROUP BY monthly_salary_band, estimated_salary_sar
     ORDER BY estimated_salary_sar ASC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=params)
-    finally:
-        conn.close()
+    return query_df(query, params=params, db_path=db_path)
 
 
 def get_sentiment_radar_data(
@@ -311,11 +290,7 @@ def get_sentiment_radar_data(
     GROUP BY is_attrition
     ORDER BY is_attrition ASC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=params)
-    finally:
-        conn.close()
+    return query_df(query, params=params, db_path=db_path)
 
 
 def get_retention_sankey_data(
@@ -341,10 +316,4 @@ def get_retention_sankey_data(
     GROUP BY tenure_stage, job_satisfaction, outcome
     ORDER BY employees DESC;
     """
-    conn = get_read_only_connection(db_path)
-    try:
-        return pd.read_sql_query(query, conn, params=params)
-    finally:
-        conn.close()
-
-
+    return query_df(query, params=params, db_path=db_path)
