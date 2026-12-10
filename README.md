@@ -104,9 +104,6 @@ HR-Workforce-Analytics/
 ├── .streamlit/
 │   └── config.toml                          # Editorial warm-sage light theme configuration
 │
-├── assets/
-│   └── nocap_hr_logo.jpg                    # NoCap HR brand logo
-│
 ├── src/
 │   ├── database.py                          # Read-only SQLite (?mode=ro), atomic temp-dir Cloud bootstrap & SQL allowlist
 │   ├── analytics.py                         # Shared query_df() helper, KPIs, Department Risk Classification (N >= 20), Sankey & Radar
@@ -156,9 +153,9 @@ HR-Workforce-Analytics/
 ├── screenshots/                             # Dashboard preview images for README
 │   ├── dashboard-overview.png               # Tableau dashboard top section: KPIs, departments, demographics
 │   ├── dashboard-details.png                # Tableau dashboard bottom section: experience, salary, satisfaction
-│   ├── nocap-hr-dashboard-top.jpg           # NoCap HR overview: KPIs, Sankey flow, Sentiment Radar & Copilot
-│   ├── nocap-hr-dashboard-flow.jpg          # NoCap HR retention flow, Tenure area chart & quick shortcuts
-│   └── nocap-hr-copilot-chat.png            # NoCap HR Copilot live NL-to-SQL query, chart & faxx explanation
+│   ├── hr-workforce-dashboard-overview.png  # Streamlit Hub overview: KPIs, Sankey flow, Sentiment Radar & Copilot
+│   ├── hr-workforce-dashboard-flow.png      # Streamlit Hub retention flow, Tenure area chart & quick shortcuts
+│   └── hr-workforce-copilot-chat.png        # HR Analytics Copilot live NL-to-SQL query, explanation & chart
 │
 ├── powerbi/                                 # Power BI report deliverables
 │
@@ -240,9 +237,11 @@ The repository includes 8 comprehensive SQL files executing across `data/hr_anal
 | **Total Headcount** | **1,191** | Respondents | Total surveyed workforce population |
 | **Total Leavers** | **515** | Employees | Respondents reporting having left prior employer |
 | **Overall Attrition Rate** | **43.24%** | Percentage | `Total Leavers / Total Headcount` |
-| **Estimated Avg Tenure** | **4.8** | Years | Estimated mean duration at last organization |
-| **Estimated Avg Salary** | **SAR 7,445** | SAR / Month | Estimated mean monthly compensation across bands (`data/METHODOLOGY.md`) |
+| **Estimated Avg Tenure** | **5.4** | Years | Estimated mean duration at last organization (bracket midpoints, `data/METHODOLOGY.md`) |
+| **Estimated Avg Salary** | **SAR 6,882** | SAR / Month | Estimated mean monthly compensation across bands (bracket midpoints, `data/METHODOLOGY.md`) |
 | **Avg Job Satisfaction** | **1.97 / 3.00** | Rating | Standardized Likert scale (1=Low, 2=Med, 3=High) |
+
+> **Methodological Note:** Average tenure (**5.4 years**) and average monthly salary (**SAR 6,882**) are computed consistently across SQLite (`data/hr_analytics.db`), Python (`scripts/clean_data.py` `MIDPOINTS`), Tableau (`output/tableau/kpi_summary.csv`), and Streamlit using the interval midpoint mappings documented in `data/METHODOLOGY.md`.
 
 ---
 
@@ -309,21 +308,21 @@ In addition to Tableau Public, the project includes **HR Workforce Intelligence*
 <h3>People Analytics Hub — Overview</h3>
 <p><em>KPI Cards · Alluvial Retention Sankey · 6-Dimension Sentiment Radar · Live Copilot Drawer</em></p>
 
-<img src="screenshots/nocap-hr-dashboard-top.jpg" alt="Streamlit Dashboard Overview with KPI cards, Alluvial Retention Sankey, Radial Sentiment Dynamics, and Copilot drawer" width="100%">
+<img src="screenshots/hr-workforce-dashboard-overview.png" alt="HR Workforce Intelligence Streamlit Dashboard Overview with KPI cards, Alluvial Retention Sankey, Radial Sentiment Dynamics, and Copilot drawer" width="100%">
 
 <br><br>
 
 <h3>Tenure Cohort Flow & Deep-Dive Navigation</h3>
 <p><em>Tenure Cohort Area Chart · Quick Deep-Dive Shortcuts · Copilot Prompt Chips</em></p>
 
-<img src="screenshots/nocap-hr-dashboard-flow.jpg" alt="Tenure Cohort Flow chart, Deep-Dive Shortcuts, and Copilot prompt chips" width="100%">
+<img src="screenshots/hr-workforce-dashboard-flow.png" alt="HR Workforce Intelligence Tenure Cohort Flow chart, Deep-Dive Shortcuts, and Copilot prompt chips" width="100%">
 
 <br><br>
 
 <h3>HR Analytics Copilot — Natural Language to SQL & Auto-Charting</h3>
 <p><em>Plain-English Question → Read-Only SQL Execution → Data-Grounded Summary & Plotly Chart</em></p>
 
-<img src="screenshots/nocap-hr-copilot-chat.png" alt="HR Analytics Copilot answering job satisfaction vs turnover with verified metrics and bar chart" width="460">
+<img src="screenshots/hr-workforce-copilot-chat.png" alt="HR Analytics Copilot answering job satisfaction vs turnover with verified metrics and bar chart" width="460">
 
 </div>
 
