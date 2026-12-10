@@ -1,14 +1,16 @@
 """
 nl2sql.py
-Natural-Language-to-SQL Engine and Data-Grounded HR Chatbot pipeline.
+Natural-Language-to-SQL Engine and Data-Grounded HR Copilot pipeline.
 
 Workflow:
-1. Understand the user's natural-language HR analytics question.
-2. Generate a read-only SQLite SQL query (via LLM API when configured, or
-   deterministic semantic SQL planner offline/by default).
-3. Validate & execute the SQL query strictly in read-only mode against hr_analytics.db.
-4. Build an appropriate chart specification (Plotly-ready) or table representation.
-5. Explain the exact findings in plain English using ONLY observed SQL output.
+1. Understand the user's natural-language HR analytics question (with multi-turn context).
+2. Generate a read-only SQLite SQL query (via optional OpenAI/Gemini LLM when configured,
+   or the deterministic Semantic SQL engine offline/by default).
+3. Validate & execute the SQL query strictly in read-only mode against hr_analytics.db
+   with an explicit table allowlist ('employees' + declared CTEs).
+4. Build an appropriate Plotly visualization or table representation.
+5. Explain the exact findings in clear, executive English and verify LLM numerical consistency
+   against the returned SQL result rows.
 """
 
 from __future__ import annotations
@@ -16,10 +18,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 import plotly.express as px
@@ -114,43 +117,75 @@ KNOWN_DEPARTMENTS = [
 ]
 
 
-def _extract_where_filters(q_lower: str, target_dim: Optional[str]) -> Tuple[str, List[str]]:
-    """Detect explicit entity filters mentioned in the question."""
-    clauses: List[str] = []
-    notes: List[str] = []
+def _normalize_history(
+    conversation_history: Optional[List[Dict[str, str]]],
+    previous_question: Optional[str],
+) -> List[Dict[str, str]]:
+    """Normalize conversation history into a clean chronological list of turn dicts."""
+    if conversation_history:
+        cleaned: List[Dict[str, str]] = []
+        for turn in conversation_history:
+            if isinstance(turn, dict) and turn.get("question"):
+                cleaned.append(
+                    {
+                        "question": str(turn.get("question", "")),
+                        "sql": str(turn.get("sql", "")),
+                        "explanation": str(turn.get("explanation", "")),
+                    }
+                )
+        return cleaned
+    if previous_question and previous_question.strip():
+        return [{"question": previous_question.strip(), "sql": "", "explanation": ""}]
+    return []
+
+
+def _extract_filter_clauses_dict(q_lower: str, target_dim: Optional[str]) -> Dict[str, str]:
+    """Detect explicit entity filters mentioned in a question keyed by column name."""
+    filters: Dict[str, str] = {}
 
     if target_dim != "department":
         for dept in KNOWN_DEPARTMENTS:
             if dept.lower() in q_lower:
-                clauses.append(f"department = '{dept}'")
-                notes.append(f"department = {dept}")
+                filters["department"] = f"department = '{dept}'"
                 break
 
     if target_dim != "gender":
         if re.search(r"\bfemales?\b|\bwomen\b", q_lower):
-            clauses.append("gender = 'Female'")
-            notes.append("gender = Female")
+            filters["gender"] = "gender = 'Female'"
         elif re.search(r"\bmales?\b|\bmen\b", q_lower):
-            clauses.append("gender = 'Male'")
-            notes.append("gender = Male")
+            filters["gender"] = "gender = 'Male'"
 
     if "unpaid overtime" in q_lower and target_dim != "payment_overtime":
-        clauses.append("payment_overtime = 'Unpaid Overtime'")
-        notes.append("payment_overtime = Unpaid Overtime")
+        filters["payment_overtime"] = "payment_overtime = 'Unpaid Overtime'"
 
     if re.search(r"\b(only leavers|among leavers|who left)\b", q_lower):
-        clauses.append("is_attrition = 1")
-        notes.append("attrition = Yes")
+        filters["is_attrition"] = "is_attrition = 1"
 
-    if not clauses:
-        return "", notes
-    return "WHERE " + " AND ".join(clauses), notes
+    return filters
+
+
+def _extract_where_filters(q_lower: str, target_dim: Optional[str]) -> Tuple[str, List[str]]:
+    """Detect explicit entity filters mentioned in the question."""
+    fdict = _extract_filter_clauses_dict(q_lower, target_dim=target_dim)
+    if not fdict:
+        return "", []
+    clauses = list(fdict.values())
+    return "WHERE " + " AND ".join(clauses), clauses
 
 
 def _detect_limit(q_lower: str) -> Optional[int]:
     match = re.search(r"\btop\s+(\d+)\b", q_lower)
     if match:
         return max(1, min(50, int(match.group(1))))
+    return None
+
+
+def _detect_dimension(q_lower: str) -> Optional[Tuple[str, str, Optional[str]]]:
+    """Match the primary grouping dimension from a lowercase question."""
+    for col, label, keywords, order_col in DIMENSION_CATALOG:
+        for kw in keywords:
+            if re.search(rf"\b{re.escape(kw)}\b", q_lower):
+                return (col, label, order_col)
     return None
 
 
@@ -203,7 +238,7 @@ def _build_top_factors_sql(where_sql: str) -> str:
     )
 
 
-def _build_dept_drivers_sql(order_by_best: bool = False) -> str:
+def _build_dept_drivers_sql(where_sql: str = "", order_by_best: bool = False) -> str:
     """Compare eligible departments (N >= 20) on attrition and key workplace drivers."""
     direction = "ASC" if order_by_best else "DESC"
     return f"""
@@ -217,27 +252,74 @@ def _build_dept_drivers_sql(order_by_best: bool = False) -> str:
         ROUND(AVG(CASE WHEN payment_overtime = 'Unpaid Overtime' THEN 1.0 ELSE 0.0 END) * 100.0, 1) AS unpaid_ot_pct,
         ROUND(AVG(has_recognition) * 100.0, 1) AS recognition_pct
     FROM employees
+    {where_sql}
     GROUP BY department
     HAVING COUNT(*) >= 20
     ORDER BY attrition_rate_pct {direction}, headcount DESC
     """.strip()
 
 
+def _infer_context_from_history(
+    history: List[Dict[str, str]],
+) -> Tuple[Optional[Tuple[str, str, Optional[str]]], Dict[str, str]]:
+    """
+    Scan conversation history (most recent turn first) to recover the latest
+    grouping dimension and active entity filters for multi-turn follow-ups.
+    """
+    inherited_dim: Optional[Tuple[str, str, Optional[str]]] = None
+    inherited_filters: Dict[str, str] = {}
+
+    for turn in reversed(history):
+        q_hist = turn["question"].lower()
+        if inherited_dim is None:
+            dim = _detect_dimension(q_hist)
+            if dim is not None:
+                inherited_dim = dim
+            elif any(kw in q_hist for kw in ["who", "cooked", "aura", "department"]):
+                inherited_dim = ("department", "Department", None)
+
+        turn_filters = _extract_filter_clauses_dict(
+            q_hist, target_dim=inherited_dim[0] if inherited_dim else None
+        )
+        for k, v in turn_filters.items():
+            inherited_filters.setdefault(k, v)
+
+    return inherited_dim, inherited_filters
+
+
 def plan_sql_deterministic(
-    question: str, previous_question: Optional[str] = None
+    question: str,
+    previous_question: Optional[str] = None,
+    conversation_history: Optional[List[Dict[str, str]]] = None,
 ) -> Tuple[str, str, List[str]]:
     """
-    Deterministic Semantic NL-to-SQL Planner with follow-up & casual slang support.
+    Deterministic Semantic NL-to-SQL Planner with full multi-turn follow-up context.
     Returns (sql_query, suggested_chart_type, caveats).
     """
     q_lower = question.lower().strip()
-    prev_lower = (previous_question or "").lower().strip()
+    history = _normalize_history(conversation_history, previous_question)
     caveats: List[str] = []
 
-    is_followup = any(
+    is_followup = bool(history) and any(
         re.search(p, q_lower)
-        for p in [r"\bwhy\b", r"\bthey\b", r"\bthem\b", r"\bthose\b", r"\bthat\b", r"\bhow come\b", r"\bexplain\b"]
+        for p in [
+            r"\bwhy\b",
+            r"\bthey\b",
+            r"\bthem\b",
+            r"\bthose\b",
+            r"\bthat\b",
+            r"\bhow come\b",
+            r"\bexplain\b",
+            r"\bwhat about\b",
+            r"\bhow about\b",
+            r"\band for\b",
+            r"\bonly\b",
+            r"\bbreak (?:it|that) down\b",
+            r"\bfilter\b",
+            r"\bsame\b",
+        ]
     )
+
     slang_loss = any(
         kw in q_lower
         for kw in ["lost aura", "losing aura", "cooked", "down bad", "taking l", "fumbled", "who bounced", "who left", "who quit"]
@@ -247,13 +329,26 @@ def plan_sql_deterministic(
         for kw in ["got aura", "high aura", "aura points", "locked in", "winning", "most aura", "best aura"]
     )
 
-    # 1. Special intent: "Why" follow-up on departments -> show department workplace drivers
-    if is_followup and ("department" in prev_lower or "dept" in prev_lower or "cooked" in prev_lower or "aura" in prev_lower):
-        sql = _build_dept_drivers_sql(order_by_best=("got aura" in q_lower or "locked in" in q_lower))
-        caveats.append("Restricted to eligible departments (N >= 20) to compare satisfaction, pay, unpaid OT, and recognition.")
+    inherited_dim, inherited_filters = _infer_context_from_history(history) if is_followup else (None, {})
+
+    # 1. "Why" follow-up when conversation context points to departments
+    if is_followup and (
+        "why" in q_lower or "how come" in q_lower or "explain" in q_lower
+    ) and inherited_dim and inherited_dim[0] == "department":
+        current_filters = _extract_filter_clauses_dict(q_lower, target_dim="department")
+        merged_filters = {**inherited_filters, **current_filters}
+        merged_filters.pop("department", None)
+        where_sql = ("WHERE " + " AND ".join(merged_filters.values())) if merged_filters else ""
+        sql = _build_dept_drivers_sql(
+            where_sql=where_sql,
+            order_by_best=("got aura" in q_lower or "locked in" in q_lower or "lowest" in q_lower),
+        )
+        caveats.append(
+            "Restricted to eligible departments (N >= 20) to compare satisfaction, pay, unpaid overtime, and recognition."
+        )
         return sql, "horizontal_bar", caveats
 
-    # 2. Special intent: Top factors associated with turnover / "why" questions without specific dimension
+    # 2. Top factors associated with turnover / standalone "why" questions
     if any(
         kw in q_lower
         for kw in [
@@ -268,15 +363,17 @@ def plan_sql_deterministic(
             "what drives attrition",
             "what causes attrition",
         ]
-    ) or (re.search(r"\bwhy\b", q_lower) and not any(kw in q_lower for _, _, kws, _ in DIMENSION_CATALOG for kw in kws)):
-        where_sql, _ = _extract_where_filters(q_lower, target_dim=None)
+    ) or (re.search(r"\bwhy\b", q_lower) and _detect_dimension(q_lower) is None):
+        current_filters = _extract_filter_clauses_dict(q_lower, target_dim=None)
+        merged_filters = {**inherited_filters, **current_filters} if is_followup else current_filters
+        where_sql = ("WHERE " + " AND ".join(merged_filters.values())) if merged_filters else ""
         sql = _build_top_factors_sql(where_sql)
         caveats.append(
             "Descriptive survey associations (spread across groups with N >= 20) do not prove causation."
         )
         return sql, "horizontal_bar", caveats
 
-    # 3. Special intent: Department risk classification / risk tier
+    # 3. Department risk classification / risk tier
     if ("risk" in q_lower and "department" in q_lower) or "insufficient sample" in q_lower:
         sql = """
         WITH company_avg AS (
@@ -319,34 +416,32 @@ def plan_sql_deterministic(
         return sql, "horizontal_bar", caveats
 
     # 4. Detect target dimension(s)
-    matched_dims: List[Tuple[str, str, Optional[str]]] = []
-    for col, label, keywords, order_col in DIMENSION_CATALOG:
-        for kw in keywords:
-            if re.search(rf"\b{re.escape(kw)}\b", q_lower):
-                matched_dims.append((col, label, order_col))
-                break
+    primary_dim = _detect_dimension(q_lower)
 
-    # Prioritize specific compound phrases (e.g., "job satisfaction" before "job")
-    primary_dim = matched_dims[0] if matched_dims else None
+    # Follow-up filter refinement (e.g., "what about female employees?" after a department query)
+    if is_followup and inherited_dim is not None:
+        if primary_dim is None:
+            primary_dim = inherited_dim
+        elif primary_dim[0] == "gender" and re.search(r"\b(only|for|what about|how about|and for)\b", q_lower):
+            # User is filtering the previous dimension by gender rather than grouping by gender
+            primary_dim = inherited_dim
 
-    # If casual "who ..." or slang without explicit dimension, map cleanly to department
+    # Casual "who ..." without explicit dimension maps to department
     if primary_dim is None and (slang_loss or slang_win or re.search(r"\bwho\b", q_lower)):
         primary_dim = ("department", "Department", None)
 
-    # Metric intent detection
     wants_tenure = any(w in q_lower for w in ["average tenure", "avg tenure", "mean tenure", "tenure across"])
     wants_salary = any(w in q_lower for w in ["average salary", "avg salary", "mean salary", "pay across"])
     wants_satisfaction = any(w in q_lower for w in ["average satisfaction", "avg satisfaction", "satisfaction score"])
     wants_lowest = slang_win or any(w in q_lower for w in ["lowest", "least", "minimum", "best retention"])
     wants_highest = slang_loss or any(w in q_lower for w in ["highest", "most", "maximum", "worst", "top"])
 
-    # If user explicitly asks "average tenure across departments", pick department as grouping dim
     if wants_tenure and "department" in q_lower:
         primary_dim = ("department", "Department", None)
     elif wants_salary and "department" in q_lower:
         primary_dim = ("department", "Department", None)
 
-    # 4. Macro KPI / single-value summary if no grouping dimension matched
+    # 5. Macro KPI / single-value summary if no grouping dimension matched
     if primary_dim is None:
         where_sql, _ = _extract_where_filters(q_lower, target_dim=None)
         sql = f"""
@@ -365,10 +460,19 @@ def plan_sql_deterministic(
         return sql, "metric", caveats
 
     dim_col, _, order_col = primary_dim
-    where_sql, _ = _extract_where_filters(q_lower, target_dim=dim_col)
+    current_filters = _extract_filter_clauses_dict(q_lower, target_dim=dim_col)
+    if is_followup:
+        merged_filters = {**inherited_filters, **current_filters}
+        merged_filters.pop(dim_col, None)
+    else:
+        merged_filters = current_filters
+    where_sql = ("WHERE " + " AND ".join(merged_filters.values())) if merged_filters else ""
+
+    if is_followup and merged_filters:
+        caveats.append("Applied follow-up context filters: " + ", ".join(merged_filters.values()) + ".")
+
     limit_n = _detect_limit(q_lower)
 
-    # Reliability filter / tag for high-cardinality dimensions
     if dim_col == "department":
         having_clause = ""
         sample_expr = "CASE WHEN COUNT(*) < 20 THEN 'Insufficient Sample (<20)' ELSE 'Eligible (N>=20)' END AS sample_status,"
@@ -424,7 +528,6 @@ def plan_sql_deterministic(
     ORDER BY {order_sql}{limit_sql}
     """.strip()
 
-    # Clean up redundant blank lines inside SQL
     sql = "\n".join(line for line in sql.splitlines() if line.strip())
 
     chart_type = "horizontal_bar" if dim_col in {"department", "sector", "job_title"} else "bar"
@@ -492,11 +595,28 @@ def _call_gemini_chat(
     return body["candidates"][0]["content"]["parts"][0]["text"].strip()
 
 
+def _format_conversation_context(history: List[Dict[str, str]], max_turns: int = 5) -> str:
+    """Format recent conversation turns for LLM multi-turn context."""
+    if not history:
+        return ""
+    recent = history[-max_turns:]
+    lines = ["Prior Conversation Context (most recent last):"]
+    for idx, turn in enumerate(recent, start=1):
+        lines.append(f"Turn {idx} Question: {turn['question']}")
+        if turn.get("sql"):
+            compact_sql = " ".join(turn["sql"].split())[:320]
+            lines.append(f"Turn {idx} SQL: {compact_sql}")
+        if turn.get("explanation"):
+            lines.append(f"Turn {idx} Finding: {turn['explanation'][:240]}")
+    return "\n".join(lines)
+
+
 def generate_sql_with_llm(
     question: str,
     provider: str,
     api_key: str,
     db_path: Optional[str] = None,
+    conversation_history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     """Ask the configured LLM to translate the question into a single SQLite SELECT query."""
     schema_text = get_schema_summary(db_path)
@@ -504,20 +624,92 @@ def generate_sql_with_llm(
         "You are a senior HR Data Analyst writing SQLite SQL.\n"
         "Return ONLY a single valid SQLite SELECT or WITH query—no markdown, no explanation.\n"
         "Rules:\n"
-        "1. Query ONLY the table `employees`.\n"
+        "1. Query ONLY the approved table `employees` (or CTEs derived from `employees`).\n"
         "2. Never use INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, PRAGMA, or multiple statements.\n"
         "3. Always include COUNT(*) AS headcount, SUM(is_attrition) AS leavers, and "
         "ROUND(AVG(is_attrition) * 100.0, 2) AS attrition_rate_pct when aggregating attrition.\n"
         "4. Use exact column names and categorical values from the schema.\n"
         "5. For department-level risk or highest attrition, include a sample threshold check "
-        "(e.g., flag COUNT(*) < 20 or order N >= 20 reliable departments first).\n\n"
+        "(e.g., flag COUNT(*) < 20 or order N >= 20 reliable departments first).\n"
+        "6. If prior conversation turns are provided, resolve follow-up references (e.g., 'why', 'them', "
+        "'filter to female') using that conversation context.\n\n"
         f"{schema_text}"
     )
+    history_block = _format_conversation_context(conversation_history or [])
+    user_prompt = f"{history_block}\n\nCurrent Question: {question}" if history_block else question
+
     if provider == "openai":
-        return _call_openai_chat(api_key, system_prompt, question)
+        return _call_openai_chat(api_key, system_prompt, user_prompt)
     if provider == "gemini":
-        return _call_gemini_chat(api_key, system_prompt, question)
+        return _call_gemini_chat(api_key, system_prompt, user_prompt)
     raise ValueError(f"Unsupported LLM provider: {provider}")
+
+
+def verify_explanation_numerical_consistency(
+    explanation: str,
+    df: pd.DataFrame,
+    question: str = "",
+) -> Tuple[bool, List[float]]:
+    """
+    Verify that numbers cited in an LLM-generated explanation exist in (or are
+    directly derived from) the returned SQL DataFrame or the user's question.
+    Returns (is_consistent, ungrounded_numbers).
+    """
+    if not explanation or df.empty:
+        return True, []
+
+    grounded: Set[float] = set()
+    # Allow row count and common structural thresholds / scales
+    grounded.update({float(len(df)), 3.0, 20.0, 100.0})
+
+    # Extract numbers appearing in the user's question (e.g. "top 5", "N >= 20")
+    for match in re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", question):
+        grounded.add(float(match.replace(",", "")))
+
+    # Extract all numeric values and column sums / spreads from df
+    for col in df.columns:
+        if pd.api.types.is_numeric_dtype(df[col]):
+            series = pd.to_numeric(df[col], errors="coerce").dropna()
+            if series.empty:
+                continue
+            vals = series.tolist()
+            for v in vals:
+                fv = float(v)
+                grounded.add(fv)
+                grounded.add(round(fv, 0))
+                grounded.add(round(fv, 1))
+                grounded.add(round(fv, 2))
+            total = float(series.sum())
+            grounded.add(total)
+            grounded.add(round(total, 1))
+            grounded.add(round(total, 2))
+            spread = float(series.max() - series.min())
+            grounded.add(spread)
+            grounded.add(round(spread, 1))
+            grounded.add(round(spread, 2))
+        else:
+            # Extract numbers embedded inside formatted strings (e.g. "Not satisfied (58.36%)")
+            for cell in df[col].dropna().astype(str):
+                for match in re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", cell):
+                    grounded.add(float(match.replace(",", "")))
+
+    # Remove trivial list-numbering prefixes ("1. ", "2. ") before scanning explanation
+    cleaned_exp = re.sub(r"(?m)^\s*\d+\.\s+", "", explanation)
+    # Remove explicit scale expressions like "/ 3" or "out of 3"
+    cleaned_exp = re.sub(r"/\s*3(?:\.0+)?\b", "", cleaned_exp)
+
+    ungrounded: List[float] = []
+    for match in re.findall(r"-?\d+(?:,\d{3})*(?:\.\d+)?", cleaned_exp):
+        num = abs(float(match.replace(",", "")))
+        # Allow small 1..5 ranking ordinals only when tiny, otherwise require match within rounding tolerance
+        matched = any(
+            abs(num - g) <= (1.0 if abs(g) >= 100 else 0.15)
+            for g in grounded
+        )
+        if not matched:
+            ungrounded.append(float(match.replace(",", "")))
+
+    return (len(ungrounded) == 0), ungrounded
 
 
 def build_plotly_figure(df: pd.DataFrame, chart_type: str, question: str) -> Optional[go.Figure]:
@@ -525,7 +717,6 @@ def build_plotly_figure(df: pd.DataFrame, chart_type: str, question: str) -> Opt
     if df.empty or chart_type in ("metric", "table"):
         return None
 
-    # Determine x / y columns safely
     str_cols = [c for c in df.columns if df[c].dtype == "object" or pd.api.types.is_string_dtype(df[c])]
     num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
 
@@ -584,7 +775,6 @@ def build_plotly_figure(df: pd.DataFrame, chart_type: str, question: str) -> Opt
         )
         fig.update_layout(height=230)
 
-    nice_x = dim_col.replace("_", " ").title()
     nice_y = {
         "attrition_rate_pct": "Attrition Rate (%)",
         "attrition_spread_pp": "Turnover Spread (pp)",
@@ -613,56 +803,70 @@ def explain_result_from_data(
     caveats: List[str],
     provider: str = "built-in",
     api_key: Optional[str] = None,
+    conversation_history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     """
-    Generate a plain-English explanation grounded strictly in the executed SQL result rows.
-    Never fabricates statistics outside `df`.
+    Generate an executive plain-English explanation grounded strictly in the executed SQL rows.
+    If an LLM produces ungrounded numbers, rejects it and falls back to the deterministic summary.
     """
     if df.empty:
-        return "Zero cap: that query hit 0 matching rows in `hr_analytics.db` — try broadening your question."
+        return "The SQL query returned 0 matching rows in `hr_analytics.db`. Try broadening your filters or question."
 
-    # Optional LLM narrative grounded strictly on the exact CSV rows of df
     if provider in ("openai", "gemini") and api_key:
         try:
             preview_csv = df.head(25).to_csv(index=False)
+            history_block = _format_conversation_context(conversation_history or [], max_turns=3)
             sys_prompt = (
-                "You are NoCap HR Copilot: sharp, direct, zero-fluff ('no cap, only faxx 💯') HR data analyst.\n"
+                "You are an enterprise HR Analytics Copilot writing concise executive summaries.\n"
                 "STRICT GROUNDING RULE: Cite ONLY numbers and categories present in the provided SQL result table. "
-                "Do not invent, extrapolate, or assume external facts. Keep the answer punchy in 2-4 concise sentences."
+                "Do not invent, extrapolate, or assume external facts. Keep the answer clear and objective in 2-4 sentences."
             )
-            usr_prompt = f"Question: {question}\n\nSQL Result Table:\n{preview_csv}"
-            if provider == "openai":
-                return _call_openai_chat(api_key, sys_prompt, usr_prompt)
-            return _call_gemini_chat(api_key, sys_prompt, usr_prompt)
+            usr_prompt = (
+                f"{history_block}\n\nQuestion: {question}\n\nSQL Result Table:\n{preview_csv}"
+                if history_block
+                else f"Question: {question}\n\nSQL Result Table:\n{preview_csv}"
+            )
+            llm_text = (
+                _call_openai_chat(api_key, sys_prompt, usr_prompt)
+                if provider == "openai"
+                else _call_gemini_chat(api_key, sys_prompt, usr_prompt)
+            )
+            is_consistent, ungrounded = verify_explanation_numerical_consistency(
+                llm_text, df, question=question
+            )
+            if is_consistent:
+                return llm_text
+            caveats.append(
+                f"LLM explanation rejected by numerical consistency verifier (ungrounded values: {ungrounded}); "
+                "displayed verified data-grounded summary instead."
+            )
         except Exception:
-            pass  # Fall back gracefully to deterministic data-grounded summary
+            caveats.append("LLM explanation unavailable; displayed verified data-grounded summary instead.")
 
-    # Deterministic data-grounded summary (No Cap, Only Faxx)
+    # Deterministic data-grounded summary
     if len(df) == 1 and "total_headcount" in df.columns:
         r = df.iloc[0]
         parts = [
-            f"**No cap, only faxx 💯:** Out of **{int(r['total_headcount']):,}** matching employees, "
-            f"**{int(r['total_leavers']):,}** bounced (**{r['attrition_rate_pct']}%** attrition) while "
-            f"**{int(r['total_retained']):,}** stayed locked in."
+            f"Across **{int(r['total_headcount']):,}** matching employees, **{int(r['total_leavers']):,}** "
+            f"reported attrition (**{r['attrition_rate_pct']}%**), while **{int(r['total_retained']):,}** were retained."
         ]
         if "avg_estimated_tenure_years" in df.columns:
             parts.append(
-                f"Avg tenure sits at **{r['avg_estimated_tenure_years']} yrs** and avg pay is "
-                f"**SAR {float(r['avg_estimated_salary_sar']):,.0f}/mo**."
+                f"Estimated average tenure is **{r['avg_estimated_tenure_years']} years** and "
+                f"estimated average monthly pay is **SAR {float(r['avg_estimated_salary_sar']):,.0f}**."
             )
         return " ".join(parts)
 
     if "factor_name" in df.columns and "attrition_spread_pp" in df.columns:
         top3 = df.head(3)
         highlights = [
-            f"**{row['factor_name']}** ({row['attrition_spread_pp']} pp gap: "
+            f"**{row['factor_name']}** ({row['attrition_spread_pp']} pp spread: "
             f"{row['highest_risk_group']} vs. {row['lowest_risk_group']})"
             for _, row in top3.iterrows()
         ]
         return (
-            "**Pure faxx from SQLite receipts 💯:** Biggest turnover drivers (N ≥ 20 groups) are "
-            + "; ".join(highlights)
-            + "."
+            "The strongest factors associated with employee turnover (ranked by attrition-rate spread "
+            "across groups with N >= 20) are: " + "; ".join(highlights) + "."
         )
 
     dim_col = df.columns[0]
@@ -670,11 +874,11 @@ def explain_result_from_data(
         best = df.sort_values("attrition_rate_pct", ascending=True).iloc[0]
         worst = df.sort_values("attrition_rate_pct", ascending=False).iloc[0]
         return (
-            f"**Here's why they got aura 💯:** **{best['department']}** has the lowest turnover (**{best['attrition_rate_pct']}%**) "
-            f"backed by higher satisfaction (**{best['avg_satisfaction_score']}/3**), **{best['recognition_pct']}%** recognition, "
-            f"and only **{best['unpaid_ot_pct']}%** unpaid overtime. Compare that to **{worst['department']}** "
-            f"(**{worst['attrition_rate_pct']}%** attrition, **{worst['avg_satisfaction_score']}/3** satisfaction, "
-            f"**{worst['unpaid_ot_pct']}%** unpaid overtime)."
+            f"Among eligible departments (N >= 20), **{best['department']}** records the lowest attrition at "
+            f"**{best['attrition_rate_pct']}%** with **{best['avg_satisfaction_score']}/3** satisfaction, "
+            f"**{best['recognition_pct']}%** recognition, and **{best['unpaid_ot_pct']}%** unpaid overtime. "
+            f"By contrast, **{worst['department']}** records **{worst['attrition_rate_pct']}%** attrition, "
+            f"**{worst['avg_satisfaction_score']}/3** satisfaction, and **{worst['unpaid_ot_pct']}%** unpaid overtime."
         )
 
     if "attrition_rate_pct" in df.columns and "headcount" in df.columns:
@@ -682,42 +886,42 @@ def explain_result_from_data(
             hi = df.sort_values("avg_estimated_tenure_years", ascending=False).iloc[0]
             lo = df.sort_values("avg_estimated_tenure_years", ascending=True).iloc[0]
             return (
-                f"**Real talk (SQLite receipts) 💯:** **{hi[dim_col]}** holds the longest avg tenure at "
-                f"**{hi['avg_estimated_tenure_years']} yrs** (n={int(hi['headcount'])}), while "
-                f"**{lo[dim_col]}** has the shortest at **{lo['avg_estimated_tenure_years']} yrs** "
+                f"**{hi[dim_col]}** reports the longest estimated average tenure at "
+                f"**{hi['avg_estimated_tenure_years']} years** (n={int(hi['headcount'])}), whereas "
+                f"**{lo[dim_col]}** reports the shortest at **{lo['avg_estimated_tenure_years']} years** "
                 f"(n={int(lo['headcount'])})."
             )
 
-        # Highlight highest/lowest, respecting sample_status or headcount >= 20 if department
         if dim_col == "department" and (df["headcount"] >= 20).any():
             eligible = df[df["headcount"] >= 20]
             top_el = eligible.sort_values("attrition_rate_pct", ascending=False).iloc[0]
             low_el = eligible.sort_values("attrition_rate_pct", ascending=True).iloc[0]
             small_top = df[df["headcount"] < 20].sort_values("attrition_rate_pct", ascending=False)
             msg = (
-                f"**No cap, only faxx 💯:** Among legit-sample depts (**N ≥ 20**), **{top_el[dim_col]}** "
-                f"is taking the biggest hit at **{top_el['attrition_rate_pct']}%** ({int(top_el['leavers'])}/"
-                f"{int(top_el['headcount'])} left), while **{low_el[dim_col]}** holds the line at "
+                f"Among departments meeting the minimum sample threshold (**N >= 20**), **{top_el[dim_col]}** "
+                f"reports the highest attrition at **{top_el['attrition_rate_pct']}%** ({int(top_el['leavers'])}/"
+                f"{int(top_el['headcount'])}), while **{low_el[dim_col]}** reports the lowest at "
                 f"**{low_el['attrition_rate_pct']}%** ({int(low_el['leavers'])}/{int(low_el['headcount'])})."
             )
             if not small_top.empty:
                 s0 = small_top.iloc[0]
                 msg += (
-                    f" Tiny teams under 20 (like **{s0[dim_col]}** at **{s0['attrition_rate_pct']}%**, "
-                    f"n={int(s0['headcount'])}) get flagged **Insufficient Sample** so they don't cap the leaderboard."
+                    f" Smaller departments with N < 20 (such as **{s0[dim_col]}** at "
+                    f"**{s0['attrition_rate_pct']}%**, n={int(s0['headcount'])}) are flagged as "
+                    f"**Insufficient Sample** to prevent small-sample distortion."
                 )
             return msg
 
         hi = df.sort_values("attrition_rate_pct", ascending=False).iloc[0]
         lo = df.sort_values("attrition_rate_pct", ascending=True).iloc[0]
         return (
-            f"**Straight faxx 💯:** Across **{len(df)}** {dim_col.replace('_', ' ')} groups, "
-            f"**{hi[dim_col]}** tops turnover at **{hi['attrition_rate_pct']}%** ({int(hi['leavers'])}/"
-            f"{int(hi['headcount'])}), while **{lo[dim_col]}** stays lowest at "
+            f"Across **{len(df)}** {dim_col.replace('_', ' ')} group(s), **{hi[dim_col]}** reports the "
+            f"highest attrition rate at **{hi['attrition_rate_pct']}%** ({int(hi['leavers'])}/"
+            f"{int(hi['headcount'])}), while **{lo[dim_col]}** reports the lowest at "
             f"**{lo['attrition_rate_pct']}%** ({int(lo['leavers'])}/{int(lo['headcount'])})."
         )
 
-    return f"**SQLite faxx 💯:** Returned **{len(df)}** row(s) across: {', '.join(df.columns)}."
+    return f"Query returned **{len(df)}** row(s) across columns: {', '.join(df.columns)}."
 
 
 def answer_hr_question(
@@ -726,10 +930,11 @@ def answer_hr_question(
     api_key: Optional[str] = None,
     db_path: Optional[str] = None,
     previous_question: Optional[str] = None,
+    conversation_history: Optional[List[Dict[str, str]]] = None,
 ) -> ChatbotResponse:
     """
-    End-to-end NL-to-SQL chatbot pipeline:
-    Question -> Read-only SQL -> SQLite execution -> Plotly chart -> Grounded explanation.
+    End-to-end NL-to-SQL Copilot pipeline:
+    Question + Conversation History -> Read-only SQL -> SQLite execution -> Plotly chart -> Grounded explanation.
     """
     if not question or not question.strip():
         return ChatbotResponse(
@@ -740,20 +945,27 @@ def answer_hr_question(
             explanation="Please enter an HR analytics question.",
             chart_type="table",
             figure=None,
-            engine_used="built-in",
+            engine_used="semantic-sql",
             caveats=[],
             error="Empty question.",
         )
 
+    history = _normalize_history(conversation_history, previous_question)
     engine_used = "semantic-sql"
     caveats: List[str] = []
     chart_type = "bar"
     sql = ""
 
-    # 1. Try LLM SQL generation if requested and API key is supplied
+    # 1. Optional LLM SQL generation (OpenAI / Gemini) gated by strict read-only SQL validator
     if provider in ("openai", "gemini") and api_key and api_key.strip():
         try:
-            candidate_sql = generate_sql_with_llm(question, provider, api_key.strip(), db_path=db_path)
+            candidate_sql = generate_sql_with_llm(
+                question,
+                provider,
+                api_key.strip(),
+                db_path=db_path,
+                conversation_history=history,
+            )
             df, executed_sql = execute_read_only_query(candidate_sql, db_path=db_path)
             sql = candidate_sql
             engine_used = provider
@@ -762,7 +974,12 @@ def answer_hr_question(
             )
             figure = build_plotly_figure(df, chart_type, question)
             explanation = explain_result_from_data(
-                question, df, caveats, provider=provider, api_key=api_key.strip()
+                question,
+                df,
+                caveats,
+                provider=provider,
+                api_key=api_key.strip(),
+                conversation_history=history,
             )
             return ChatbotResponse(
                 question=question,
@@ -775,13 +992,21 @@ def answer_hr_question(
                 engine_used=engine_used,
                 caveats=caveats,
             )
-        except (UnsafeSQLError, urllib.error.URLError, Exception) as exc:
+        except UnsafeSQLError as exc:
             caveats.append(
-                f"LLM SQL fallback triggered ({type(exc).__name__}); executed deterministic read-only SQL instead."
+                f"LLM SQL blocked by security validator ({exc}); executed deterministic Semantic SQL instead."
+            )
+        except (sqlite3.Error, pd.errors.DatabaseError, urllib.error.URLError, Exception) as exc:
+            caveats.append(
+                f"LLM SQL execution fallback triggered ({type(exc).__name__}); executed deterministic Semantic SQL instead."
             )
 
-    # 2. Deterministic Semantic SQL Planner
-    sql, chart_type, planner_caveats = plan_sql_deterministic(question, previous_question=previous_question)
+    # 2. Deterministic Semantic SQL Engine (zero-API-key fallback / default)
+    sql, chart_type, planner_caveats = plan_sql_deterministic(
+        question,
+        previous_question=previous_question,
+        conversation_history=history,
+    )
     caveats.extend(planner_caveats)
 
     df, executed_sql = execute_read_only_query(sql, db_path=db_path)
@@ -799,4 +1024,3 @@ def answer_hr_question(
         engine_used=engine_used,
         caveats=caveats,
     )
-

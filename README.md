@@ -320,9 +320,9 @@ In addition to Tableau Public, the project includes **NoCap HR** (`app.py`), an 
 <br>
 
 ### Key Capabilities
-1. **Natural-Language-to-SQL Copilot (`src/nl2sql.py`):** Translates plain-English and follow-up questions into SQLite queries, executes them against `data/hr_analytics.db`, auto-generates Plotly charts, and explains findings strictly from the returned rows. Works offline out of the box via the built-in Semantic SQL planner, with optional OpenAI or Google Gemini integration in **Copilot Settings**.
-2. **Two-Layer Read-Only SQL Security (`src/database.py`):**
-   - `validate_read_only_sql()` enforces single-statement `SELECT`/`WITH` queries, blocks DDL/DML/`PRAGMA`/metadata tables, and caps unbounded queries (`LIMIT 500`).
+1. **Natural-Language-to-SQL Copilot (`src/nl2sql.py`):** Translates plain-English and multi-turn follow-up questions into SQLite queries, executes them against `data/hr_analytics.db`, auto-generates Plotly charts, and explains findings strictly from the returned rows (with automated numerical consistency checks on LLM narratives). Works offline out of the box via the deterministic Semantic SQL planner, with optional OpenAI or Google Gemini LLM integration in **Copilot Settings**.
+2. **Defense-in-Depth Read-Only SQL Security (`src/database.py`):**
+   - `validate_read_only_sql()` enforces single-statement `SELECT`/`WITH` queries, validates an explicit table allowlist (`employees` plus declared CTEs), blocks DDL/DML/`PRAGMA`/table-valued functions/metadata tables, and caps unbounded queries (`LIMIT 500`).
    - `get_read_only_connection()` connects via SQLite URI `?mode=ro` with `PRAGMA query_only = ON`.
 3. **Department Risk Classification (`src/analytics.py`):** Enforces `HAVING COUNT(*) >= 20` to classify eligible departments into **High Risk**, **Medium Risk**, and **Low Risk**, while flagging smaller units (`small_sample = 1`) as **Insufficient Sample**.
 4. **Automated HR Insights Generator (`src/insights.py`):** Dynamically computes insights across Workforce Risk Summary, Department-Level Insights, Overtime & Recognition Trends, Job Satisfaction, and Tenure Patterns.

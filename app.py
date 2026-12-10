@@ -35,8 +35,8 @@ from src.nl2sql import answer_hr_question
 
 
 st.set_page_config(
-    page_title="NoCap HR | People Analytics Hub",
-    page_icon="assets/nocap_hr_logo.jpg" if os.path.exists("assets/nocap_hr_logo.jpg") else "🧢",
+    page_title="HR Workforce Intelligence | People Analytics Hub",
+    page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -348,27 +348,20 @@ def render_brand_header() -> None:
         """
         <div class="top-brand-bar">
             <div class="brand-left">
-                <svg width="44" height="38" viewBox="0 0 64 54" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M40 12 L46 6 L49 9 L56 3 M56 3 L51 3 M56 3 L56 8" stroke="#242423" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M12 31 C12 16, 23 10, 34 10 C45 10, 50 18, 50 28 L12 31 Z" fill="#FFFFFF" stroke="#242423" stroke-width="2.2" stroke-linejoin="round"/>
-                    <ellipse cx="33" cy="9.5" rx="3" ry="1.8" fill="#FFFFFF" stroke="#242423" stroke-width="1.8"/>
-                    <path d="M33 10 C29 18, 28 24, 28 29" stroke="#242423" stroke-width="1.4" stroke-linecap="round" opacity="0.5"/>
-                    <path d="M26 29 C38 26, 53 28, 59 33 C55 37, 41 37, 24 35 C18 34, 14 32, 12 31" fill="#FFFFFF" stroke="#242423" stroke-width="2.2" stroke-linejoin="round"/>
-                    <path d="M34 36 C36 42, 47 42, 49 36" fill="#FFFFFF" stroke="#242423" stroke-width="2" stroke-linecap="round"/>
-                    <circle cx="39" cy="36.5" r="1.2" fill="#242423"/>
-                    <circle cx="44" cy="36.5" r="1.2" fill="#242423"/>
-                    <path d="M32 16 L41 23 M41 16 L32 23" stroke="#E86855" stroke-width="2.4" stroke-linecap="round"/>
-                    <circle cx="17.5" cy="25.5" r="1.4" fill="#242423"/>
-                    <circle cx="22.5" cy="25.5" r="1.4" fill="#242423"/>
+                <svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect x="2" y="2" width="32" height="32" rx="9" fill="#E7EDE7" stroke="#4A6B5D" stroke-width="1.6"/>
+                    <rect x="9" y="18" width="4" height="9" rx="1.5" fill="#4A6B5D"/>
+                    <rect x="16" y="13" width="4" height="14" rx="1.5" fill="#4A6B5D"/>
+                    <rect x="23" y="9" width="4" height="18" rx="1.5" fill="#C4685B"/>
                 </svg>
                 <div>
-                    <div class="brand-title">NoCap <span style="color:#E86855;">HR</span></div>
-                    <div class="brand-sub">zero cap · real workforce intel 💯</div>
+                    <div class="brand-title">HR Workforce <span style="color:#4A6B5D;">Intelligence</span></div>
+                    <div class="brand-sub">People Analytics Hub · Empirical Retention Diagnostics</div>
                 </div>
             </div>
             <div class="status-pill">
                 <span class="status-dot"></span>
-                People Analytics Hub
+                Read-Only SQLite · N = 1,191
             </div>
         </div>
         """,
@@ -600,9 +593,13 @@ def build_tenure_area_chart(ten_df: pd.DataFrame) -> go.Figure:
 def render_copilot_drawer(provider: str, api_key: str) -> None:
     """Render the sticky right-hand People Analytics Copilot drawer."""
     engine_badge = (
-        "Online · GPT-4o Powered"
+        "Online · OpenAI GPT-4o-mini (LLM)"
         if provider == "openai" and api_key
-        else ("Online · Gemini Powered" if provider == "gemini" and api_key else "Online · Zero Cap, Only Faxx 💯")
+        else (
+            "Online · Gemini 2.5 Flash (LLM)"
+            if provider == "gemini" and api_key
+            else "Online · Deterministic Semantic SQL (Offline)"
+        )
     )
 
     with st.container(border=True):
@@ -610,21 +607,19 @@ def render_copilot_drawer(provider: str, api_key: str) -> None:
             f"""
             <div class="copilot-header">
                 <div class="copilot-icon">
-                    <svg width="22" height="20" viewBox="0 0 64 54" fill="none">
-                        <path d="M12 31 C12 16, 23 10, 34 10 C45 10, 50 18, 50 28 L12 31 Z" fill="#FFFFFF" stroke="#242423" stroke-width="3"/>
-                        <path d="M26 29 C38 26, 53 28, 59 33 C55 37, 41 37, 24 35" fill="#FFFFFF" stroke="#242423" stroke-width="3"/>
-                        <path d="M32 16 L41 23 M41 16 L32 23" stroke="#E86855" stroke-width="3.2" stroke-linecap="round"/>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4A6B5D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                     </svg>
                 </div>
                 <div>
-                    <div style="font-weight:700;font-size:1rem;color:#242423;">NoCap HR Copilot</div>
+                    <div style="font-weight:700;font-size:1rem;color:#242423;">HR Analytics Copilot</div>
                     <div style="font-size:0.75rem;color:#4A6B5D;font-weight:600;">
                         ● {engine_badge}
                     </div>
                 </div>
             </div>
             <div style="font-size:0.78rem;color:#6B6A64;margin-bottom:0.55rem;">
-                Drop any HR question — instant charts, receipts & straight faxx.
+                Natural-language queries translated into validated read-only SQLite analytics.
             </div>
             """,
             unsafe_allow_html=True,
@@ -642,8 +637,8 @@ def render_copilot_drawer(provider: str, api_key: str) -> None:
                 st.markdown(
                     """
                     <div class="chat-bot-bubble">
-                        Yo! Ask me anything about attrition, pay, tenure, or dept risk — zero cap, only verified
-                        faxx 💯 What receipt are we pulling first?
+                        Hello! Ask any question about attrition, compensation, tenure, or departmental risk.
+                        Every response executes a validated, read-only SQL query against the workforce database.
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -667,7 +662,8 @@ def render_copilot_drawer(provider: str, api_key: str) -> None:
                             key=f"copilot_fig_{idx}",
                         )
                     if is_latest:
-                        with st.expander("View SQL & Data Receipts", expanded=False):
+                        with st.expander("View Executed SQL & Query Results", expanded=False):
+                            st.caption(f"Engine: {item.engine_used} · Rows returned: {len(item.data)}")
                             st.code(item.executed_sql, language="sql")
                             if not item.data.empty:
                                 st.dataframe(item.data, width="stretch", hide_index=True)
@@ -679,19 +675,19 @@ def render_copilot_drawer(provider: str, api_key: str) -> None:
             in_col, btn_col = st.columns([3.5, 1.2])
             with in_col:
                 typed_q = st.text_input(
-                    "Ask NoCap HR Copilot",
-                    placeholder="Ask me — no cap, only faxx...",
+                    "Ask HR Analytics Copilot",
+                    placeholder="Ask an HR analytics question...",
                     label_visibility="collapsed",
                 )
             with btn_col:
-                submitted = st.form_submit_button("Faxx 💯", width="stretch")
+                submitted = st.form_submit_button("Ask Copilot", width="stretch")
 
-        # 4 quick prompt chips (2x2 grid like the mockup)
+        # 4 quick prompt chips (2x2 grid)
         chip_questions = [
-            ("Which dept is cooked? 🔥", "Which department has the highest attrition?"),
-            ("Satisfaction vibe check", "How does job satisfaction relate to employee turnover?"),
-            ("Who stays longest? ⏳", "What is the average tenure across departments?"),
-            ("Top turnover culprits 💯", "What are the top factors associated with turnover?"),
+            ("Highest attrition department", "Which department has the highest attrition?"),
+            ("Job satisfaction vs. turnover", "How does job satisfaction relate to employee turnover?"),
+            ("Average tenure by department", "What is the average tenure across departments?"),
+            ("Top turnover drivers", "What are the top factors associated with turnover?"),
         ]
         c_row1 = st.columns(2)
         c_row2 = st.columns(2)
@@ -711,13 +707,20 @@ def render_copilot_drawer(provider: str, api_key: str) -> None:
             st.session_state.pending_question = None
 
         if active_q:
-            prev_q = st.session_state.chat_history[-1].question if st.session_state.chat_history else None
+            history_payload = [
+                {
+                    "question": h.question,
+                    "sql": h.executed_sql,
+                    "explanation": h.explanation,
+                }
+                for h in st.session_state.chat_history
+            ]
             with st.spinner("Running read-only SQL query..."):
                 res = answer_hr_question(
                     active_q,
                     provider=provider,
                     api_key=api_key,
-                    previous_question=prev_q,
+                    conversation_history=history_payload,
                 )
             st.session_state.chat_history.append(res)
             st.rerun()
@@ -767,9 +770,7 @@ def main() -> None:
     # LEFT NAVIGATION RAIL (Sidebar)
     # ------------------------------------------------------------------
     with st.sidebar:
-        logo_path = os.path.join("assets", "nocap_hr_logo.jpg")
-        if os.path.exists(logo_path):
-            st.image(logo_path, width="stretch")
+        st.markdown("### HR Workforce Hub")
         st.markdown("### Navigation")
         nav_options = [
             "Dashboard",
@@ -791,9 +792,9 @@ def main() -> None:
             provider_label = st.selectbox(
                 "NL-to-SQL Engine",
                 options=[
-                    "Built-in Semantic SQL",
-                    "OpenAI (GPT-4o-mini)",
-                    "Google Gemini (2.5 Flash)",
+                    "Built-in Semantic SQL (Deterministic)",
+                    "OpenAI GPT-4o-mini (LLM)",
+                    "Google Gemini 2.5 Flash (LLM)",
                 ],
             )
             if provider_label.startswith("OpenAI"):
