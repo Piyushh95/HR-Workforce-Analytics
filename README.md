@@ -152,7 +152,6 @@ HR-Workforce-Analytics/
 ├── powerbi/                                 # Power BI report deliverables
 │
 ├── tests/
-│   ├── test_clean_data.py                   # Data cleaning unit tests
 │   ├── test_cleaning_suite.py               # Dataset hygiene and entity resolution test suite
 │   ├── test_regression.py                   # Regression tests for midpoints, sample flags, tenure metrics
 │   └── test_nl2sql_and_security.py          # Read-only SQL security, NL-to-SQL, risk tiers, and insights tests

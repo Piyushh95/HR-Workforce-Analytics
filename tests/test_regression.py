@@ -19,8 +19,6 @@ from scripts.clean_data import (
     calculate_salary_midpoint,
     calculate_tenure_midpoint,
     calculate_age_midpoint,
-    clean_salary_band,
-    clean_text
 )
 
 

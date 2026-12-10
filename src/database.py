@@ -41,6 +41,7 @@ FORBIDDEN_SQL_KEYWORDS = {
     "SAVEPOINT",
     "RELEASE",
     "ANALYZE",
+    "RECURSIVE",
 }
 
 FORBIDDEN_SQL_IDENTIFIERS = {
@@ -100,7 +101,7 @@ def resolve_db_path(db_path: str | None = None) -> str:
         DEFAULT_DB_PATH,
         os.path.join("HR-Workforce-Analytics", "data", "hr_analytics.db"),
         os.path.join(repo_root, "data", "hr_analytics.db"),
-        os.path.join(tempfile.gettempdir(), "nocap_hr_analytics.db"),
+        os.path.join(tempfile.gettempdir(), "hr_analytics_cloud.db"),
     ]
     for candidate in candidates:
         if os.path.exists(candidate):
@@ -117,7 +118,7 @@ def resolve_db_path(db_path: str | None = None) -> str:
         try:
             return _bootstrap_sqlite_from_csv(csv_src, preferred_target)
         except OSError:
-            fallback_target = os.path.join(tempfile.gettempdir(), "nocap_hr_analytics.db")
+            fallback_target = os.path.join(tempfile.gettempdir(), "hr_analytics_cloud.db")
             return _bootstrap_sqlite_from_csv(csv_src, fallback_target)
 
     raise FileNotFoundError(
@@ -288,6 +289,26 @@ def _validate_table_allowlist(tokens: List[Tuple[str, str, str]], cte_names: Set
         raise UnsafeSQLError("Query must reference the approved 'employees' table.")
 
 
+def _has_bounded_outer_limit(tokens: List[Tuple[str, str, str]], max_rows: int) -> bool:
+    """Return True only if the outermost query (depth 0) specifies an integer LIMIT <= max_rows."""
+    depth = 0
+    for i, (kind, raw, upper) in enumerate(tokens):
+        if upper == "(":
+            depth += 1
+        elif upper == ")" and depth > 0:
+            depth -= 1
+        elif depth == 0 and kind == "IDENT" and upper == "LIMIT":
+            if i + 1 < len(tokens) and tokens[i + 1][0] == "NUM":
+                try:
+                    limit_val = int(float(tokens[i + 1][1]))
+                    if 1 <= limit_val <= max_rows:
+                        return True
+                except ValueError:
+                    return False
+            return False
+    return False
+
+
 def validate_read_only_sql(sql: str, max_rows: int = 500) -> str:
     """
     Validate that an SQL query is strictly a single read-only SELECT or WITH query
@@ -346,8 +367,8 @@ def validate_read_only_sql(sql: str, max_rows: int = 500) -> str:
     cte_names = _extract_cte_names(tokens)
     _validate_table_allowlist(tokens, cte_names)
 
-    # Enforce row limit if not already bounded at the outer query level
-    if not re.search(r"\bLIMIT\s+\d+\b", upper_masked):
+    # Enforce row limit at the outermost query level (prevents inner-CTE LIMIT bypass or huge LIMITs)
+    if not _has_bounded_outer_limit(tokens, max_rows=max_rows):
         return f"SELECT * FROM (\n{raw}\n) AS _bounded_result LIMIT {int(max_rows)}"
     return raw
 

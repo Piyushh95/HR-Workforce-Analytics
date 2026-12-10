@@ -8,7 +8,6 @@ Unit and integration tests for the AI HR Analytics platform:
 - Automated HR Insights Generator
 """
 
-import io
 import json
 import os
 import tempfile
@@ -25,7 +24,13 @@ from src.analytics import (
     get_sentiment_radar_data,
     get_tenure_distribution,
 )
-from src.database import UnsafeSQLError, _bootstrap_sqlite_from_csv, execute_read_only_query, validate_read_only_sql
+from src.database import (
+    UnsafeSQLError,
+    _bootstrap_sqlite_from_csv,
+    execute_read_only_query,
+    resolve_db_path,
+    validate_read_only_sql,
+)
 from src.insights import generate_hr_insights
 from src.nl2sql import (
     SUGGESTED_QUESTIONS,
@@ -88,11 +93,38 @@ class TestReadOnlySQLSecurity(unittest.TestCase):
             "SELECT * FROM temp.employees;",
             "SELECT load_extension('evil.dll') FROM employees;",
             "WITH a AS (SELECT * FROM employees), b AS (SELECT * FROM secret_tbl) SELECT * FROM a JOIN b;",
+            "WITH RECURSIVE c(x) AS (SELECT 1 FROM employees UNION ALL SELECT x+1 FROM c) SELECT * FROM c;",
         ]
         for q in disallowed_table_queries:
             with self.subTest(query=q):
                 with self.assertRaises(UnsafeSQLError):
                     validate_read_only_sql(q)
+
+    def test_enforces_outer_limit_against_inner_cte_and_oversized_limits(self):
+        inner_cte_limit = "WITH c AS (SELECT department FROM employees LIMIT 5) SELECT * FROM c"
+        bounded = validate_read_only_sql(inner_cte_limit, max_rows=500)
+        self.assertTrue(bounded.endswith("LIMIT 500"))
+
+        huge_limit = "SELECT department FROM employees LIMIT 999999"
+        capped = validate_read_only_sql(huge_limit, max_rows=500)
+        self.assertTrue(capped.endswith("LIMIT 500"))
+
+        valid_outer = "SELECT department FROM employees LIMIT 25"
+        self.assertEqual(validate_read_only_sql(valid_outer, max_rows=500), valid_outer)
+
+    def test_resolve_db_path_bootstraps_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_db = os.path.join(tmpdir, "missing_cloud.db")
+            orig_exists = os.path.exists
+
+            def fake_exists(path):
+                if path.endswith("hr_analytics.db") or path.endswith("hr_analytics_cloud.db"):
+                    return False
+                return orig_exists(path)
+
+            with patch("src.database.os.path.exists", side_effect=fake_exists):
+                resolved = resolve_db_path(temp_db)
+            self.assertTrue(orig_exists(resolved))
 
     def test_allows_safe_select_and_cte_and_applies_limit(self):
         safe_select = "SELECT department, COUNT(*) AS cnt FROM employees GROUP BY department"

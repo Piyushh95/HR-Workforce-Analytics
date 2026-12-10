@@ -7,7 +7,6 @@ and documents reasons for retaining the 1,191-row Original dataset.
 
 import os
 import pandas as pd
-import numpy as np
 
 
 def run_dataset_comparison(data_dir: str = "data/raw", output_dir: str = "output/quality_reports"):
