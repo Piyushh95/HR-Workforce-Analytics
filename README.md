@@ -1,6 +1,6 @@
 # HR Workforce Analytics & Talent Retention Intelligence
 
-A comprehensive, end-to-end business intelligence and workforce analytics project evaluating employee turnover dynamics, compensation equity, and workplace sentiment in Saudi Arabia. Built for Data Analyst and BI Specialist portfolios (aligned with standards for institutions such as Standard Chartered).
+A comprehensive, end-to-end business intelligence and workforce analytics project evaluating employee turnover dynamics, compensation equity, and workplace sentiment in Saudi Arabia. Built for Data Analyst and BI Specialist portfolios.
 
 ---
 
